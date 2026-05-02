@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agente Runner 8-Bit V4</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #111827;
+      font-family: 'Courier New', monospace;
+      color: white;
+    }
+
+    .wrap {
+      width: 95%;
+      max-width: 900px;
+      text-align: center;
+    }
+
+    h1 {
+      color: #facc15;
+      text-shadow: 3px 3px #000;
+      margin-bottom: 8px;
+    }
+
+    .instructions {
+      color: #d1d5db;
+      margin-bottom: 12px;
+      line-height: 1.4;
+    }
+
+    canvas {
+      width: 100%;
+      max-width: 900px;
+      height: auto;
+      background: #f7f7f7;
+      border: 6px solid #facc15;
+      box-shadow: 0 0 0 5px #000;
+      image-rendering: pixelated;
+    }
+
+    .footer {
+      margin-top: 12px;
+      color: #9ca3af;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>AGENTE RUNNER 8-BIT</h1>
+    <div class="instructions">
+      ESPACIO / Flecha arriba / tocar pantalla = brincar.<br>
+      Esquiva clientes difíciles y toma power-ups: 📊 Comparativa, 🏥 Red hospitalaria, 🤝 Confianza.
+    </div>
+    <canvas id="game" width="900" height="300"></canvas>
+    <div class="footer">Versión 4.0 — Texto grande arriba + Game Over corregido</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    let gameOver = false;
+    let started = false;
+    let score = 0;
+    let speed = 6;
+    let frame = 0;
+    let invincible = 0;
+    let slowMotion = 0;
+    let shield = 0;
+    let flash = 0;
+    let audioStarted = false;
+    let audioCtx;
+    let musicTimer;
+    let animationId = null;
+
+    // Mensaje grande superior
+    let currentMessage = '';
+    let messageTimer = 0;
+    let messageType = 'normal';
+
+    const groundY = 240;
+
+    const agent = {
+      x: 80,
+      y: groundY - 54,
+      width: 40,
+      height: 54,
+      vy: 0,
+      gravity: 0.75,
+      jumpPower: -15,
+      grounded: true
+    };
+
+    let obstacles = [];
+    let powerups = [];
+
+    const enemies = [
+      { label: 'NO PAGA', emoji: '😡', type: 'normal', w: 48, h: 46, phrase: '¡LOS SEGUROS NO PAGAN!', sound: 'annoying' },
+      { label: 'ESTÁ CARO', emoji: '💸', type: 'big', w: 58, h: 58, phrase: '¡ESTÁ CARÍSIMO!', sound: 'low' },
+      { label: 'LUEGO', emoji: '👻', type: 'fast', w: 44, h: 44, phrase: 'LUEGO TE MARCO...', sound: 'ghost' },
+      { label: 'MAL SERVICIO', emoji: '🧠', type: 'normal', w: 48, h: 46, phrase: 'ME DIJERON QUE ATIENDEN MAL', sound: 'annoying' },
+      { label: 'INCREMENTO', emoji: '🔥', type: 'boss', w: 70, h: 70, phrase: '¿CÓMO QUE SUBIÓ TANTO?', sound: 'boss' }
+    ];
+
+    const powerTypes = [
+      { label: 'COMPARATIVA', icon: '📊', kind: 'invincible' },
+      { label: 'RED', icon: '🏥', kind: 'clear' },
+      { label: 'CONFIANZA', icon: '🤝', kind: 'slow' },
+      { label: 'ESCUDO', icon: '🛡️', kind: 'shield' }
+    ];
+
+    function handleInput() {
+      if (!audioStarted) startMusic();
+
+      if (gameOver) {
+        resetGame();
+        return;
+      }
+
+      if (!started) {
+        started = true;
+        return;
+      }
+
+      jump();
+    }
+
+    function jump() {
+      if (agent.grounded) {
+        agent.vy = agent.jumpPower;
+        agent.grounded = false;
+      }
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.code === 'Space' || e.code === 'ArrowUp') {
+        e.preventDefault();
+        handleInput();
+      }
+    });
+
+    canvas.addEventListener('click', handleInput);
+    canvas.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      handleInput();
+    });
+
+    function startMusic() {
+      audioStarted = true;
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const notes = [262, 330, 392, 523, 392, 330, 294, 349];
+      let step = 0;
+
+      musicTimer = setInterval(() => {
+        if (!audioCtx || gameOver) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'square';
+        osc.frequency.value = notes[step % notes.length];
+        gain.gain.setValueAtTime(0.025, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.12);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.13);
+        step++;
+      }, 160);
+    }
+
+    function playBeep(frequency, duration, type = 'square', volume = 0.06) {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.value = frequency;
+      gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + duration);
+    }
+
+    function playEnemySound(kind) {
+      if (!audioCtx) return;
+
+      if (kind === 'annoying') {
+        playBeep(900, 0.09, 'square', 0.08);
+        setTimeout(() => playBeep(760, 0.09, 'square', 0.08), 90);
+      }
+      if (kind === 'low') {
+        playBeep(180, 0.16, 'sawtooth', 0.07);
+        setTimeout(() => playBeep(150, 0.14, 'sawtooth', 0.06), 120);
+      }
+      if (kind === 'ghost') {
+        playBeep(520, 0.14, 'sine', 0.055);
+        setTimeout(() => playBeep(390, 0.14, 'sine', 0.045), 130);
+      }
+      if (kind === 'boss') {
+        playBeep(120, 0.18, 'square', 0.09);
+        setTimeout(() => playBeep(95, 0.18, 'square', 0.08), 160);
+        setTimeout(() => playBeep(70, 0.22, 'square', 0.08), 320);
+      }
+    }
+
+    function resetGame() {
+      gameOver = false;
+      started = true;
+      score = 0;
+      speed = 6;
+      frame = 0;
+      invincible = 0;
+      slowMotion = 0;
+      shield = 0;
+      flash = 0;
+      currentMessage = '';
+      messageTimer = 0;
+      messageType = 'normal';
+      obstacles = [];
+      powerups = [];
+      agent.y = groundY - agent.height;
+      agent.vy = 0;
+      agent.grounded = true;
+    }
+
+    function showTopMessage(text, type = 'normal') {
+      currentMessage = text;
+      messageType = type;
+      messageTimer = type === 'boss' ? 150 : 115;
+    }
+
+    function spawnObstacle() {
+      const enemy = enemies[Math.floor(Math.random() * enemies.length)];
+      obstacles.push({
+        x: canvas.width + 20,
+        y: groundY - enemy.h,
+        width: enemy.w,
+        height: enemy.h,
+        label: enemy.label,
+        emoji: enemy.emoji,
+        type: enemy.type,
+        sound: enemy.sound,
+        speedBonus: enemy.type === 'fast' ? 2.5 : 0
+      });
+
+      showTopMessage(enemy.phrase, enemy.type);
+      playEnemySound(enemy.sound);
+    }
+
+    function spawnPowerup() {
+      const p = powerTypes[Math.floor(Math.random() * powerTypes.length)];
+      powerups.push({
+        x: canvas.width + 20,
+        y: groundY - 105 - Math.random() * 55,
+        width: 42,
+        height: 42,
+        label: p.label,
+        icon: p.icon,
+        kind: p.kind
+      });
+    }
+
+    function update() {
+      if (!started || gameOver) return;
+
+      frame++;
+      score += 1;
+
+      if (invincible > 0) invincible--;
+      if (slowMotion > 0) slowMotion--;
+      if (shield > 0) shield--;
+      if (flash > 0) flash--;
+      if (messageTimer > 0) messageTimer--;
+
+      if (score % 500 === 0) speed += 0.65;
+
+      const activeSpeed = slowMotion > 0 ? speed * 0.55 : speed;
+
+      agent.vy += agent.gravity;
+      agent.y += agent.vy;
+
+      if (agent.y >= groundY - agent.height) {
+        agent.y = groundY - agent.height;
+        agent.vy = 0;
+        agent.grounded = true;
+      }
+
+      if (frame % Math.max(45, 100 - Math.floor(speed * 5)) === 0) {
+        spawnObstacle();
+      }
+
+      if (frame % 420 === 0) {
+        spawnPowerup();
+      }
+
+      obstacles.forEach(o => {
+        o.x -= activeSpeed + o.speedBonus;
+      });
+
+      powerups.forEach(p => p.x -= activeSpeed);
+
+      obstacles = obstacles.filter(o => o.x + o.width > 0);
+      powerups = powerups.filter(p => p.x + p.width > 0);
+
+      for (let i = powerups.length - 1; i >= 0; i--) {
+        const p = powerups[i];
+        if (collides(agent, p)) {
+          activatePowerup(p.kind);
+          powerups.splice(i, 1);
+        }
+      }
+
+      for (let i = obstacles.length - 1; i >= 0; i--) {
+        const o = obstacles[i];
+        if (collides(agent, o)) {
+          if (invincible > 0) {
+            obstacles.splice(i, 1);
+            flash = 12;
+          } else if (shield > 0) {
+            obstacles.splice(i, 1);
+            shield = 0;
+            flash = 18;
+          } else {
+            gameOver = true;
+          }
+        }
+      }
+    }
+
+    function activatePowerup(kind) {
+      if (kind === 'invincible') {
+        invincible = 240;
+        showTopMessage('¡COMPARATIVA ACTIVADA!', 'power');
+      }
+      if (kind === 'clear') {
+        obstacles = [];
+        showTopMessage('¡RED HOSPITALARIA LIMPIA EL CAMINO!', 'power');
+      }
+      if (kind === 'slow') {
+        slowMotion = 300;
+        showTopMessage('¡CONFIANZA: TODO MÁS LENTO!', 'power');
+      }
+      if (kind === 'shield') {
+        shield = 9999;
+        showTopMessage('¡ESCUDO ACTIVO!', 'power');
+      }
+      flash = 18;
+    }
+
+    function collides(a, b) {
+      return (
+        a.x < b.x + b.width - 9 &&
+        a.x + a.width - 9 > b.x &&
+        a.y < b.y + b.height - 9 &&
+        a.y + a.height - 9 > b.y
+      );
+    }
+
+    function drawPixelRiccardo() {
+      const x = agent.x;
+      const y = agent.y;
+
+      if (invincible > 0 && frame % 10 < 5) ctx.globalAlpha = 0.65;
+
+      ctx.fillStyle = '#6b7280';
+      ctx.fillRect(x + 4, groundY - 4, 38, 4);
+
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(x + 11, y + 0, 22, 6);
+      ctx.fillRect(x + 7, y + 6, 30, 8);
+
+      ctx.fillStyle = '#f2c49b';
+      ctx.fillRect(x + 9, y + 12, 28, 20);
+
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(x + 17, y + 27, 10, 2);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x + 12, y + 16, 7, 5);
+      ctx.fillRect(x + 27, y + 16, 7, 5);
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(x + 19, y + 18, 8, 2);
+      ctx.fillRect(x + 14, y + 18, 2, 2);
+      ctx.fillRect(x + 29, y + 18, 2, 2);
+
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(x + 6, y + 34, 32, 20);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x + 17, y + 34, 10, 18);
+
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(x + 20, y + 36, 4, 13);
+      ctx.fillRect(x + 19, y + 48, 6, 5);
+
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(x + 0, y + 36, 8, 16);
+      ctx.fillRect(x + 36, y + 36, 8, 16);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x + 40, y + 30, 16, 20);
+      ctx.fillStyle = '#111827';
+      ctx.font = '10px Courier New';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText('P', x + 45, y + 44);
+
+      ctx.fillStyle = '#111827';
+      if (agent.grounded && frame % 20 < 10) {
+        ctx.fillRect(x + 8, y + 54, 9, 8);
+        ctx.fillRect(x + 27, y + 54, 9, 8);
+      } else {
+        ctx.fillRect(x + 10, y + 54, 9, 8);
+        ctx.fillRect(x + 24, y + 54, 9, 8);
+      }
+
+      if (shield > 0) {
+        ctx.strokeStyle = '#22c55e';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(x - 6, y - 6, 58, 72);
+      }
+
+      ctx.globalAlpha = 1;
+    }
+
+    function drawObstacle(o) {
+      ctx.fillStyle = o.type === 'boss' ? '#dc2626' : o.type === 'big' ? '#7c2d12' : '#374151';
+      ctx.fillRect(o.x, o.y, o.width, o.height);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = o.type === 'boss' ? '32px Courier New' : '26px Courier New';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(o.emoji, o.x + 8, o.y + 34);
+    }
+
+    function drawPowerup(p) {
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(p.x, p.y, p.width, p.height);
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(p.x, p.y, p.width, p.height);
+
+      ctx.font = '24px Courier New';
+      ctx.fillStyle = '#111827';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(p.icon, p.x + 6, p.y + 29);
+
+      ctx.font = '12px Courier New';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(p.label, p.x + p.width / 2, p.y - 8);
+    }
+
+    function drawGround() {
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(0, groundY, canvas.width, 5);
+
+      ctx.fillStyle = '#9ca3af';
+      for (let i = 0; i < canvas.width; i += 45) {
+        const x = (i - (frame * speed) % 45);
+        ctx.fillRect(x, groundY + 18, 25, 4);
+      }
+    }
+
+    function drawCity() {
+      ctx.fillStyle = '#c7d2fe';
+      ctx.fillRect(0, 0, canvas.width, groundY);
+
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(785, 35, 46, 46);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(795, 45, 26, 26);
+
+      const offset = (frame * 0.45) % 240;
+      const buildings = [
+        { x: 20, w: 70, h: 100 },
+        { x: 125, w: 75, h: 145 },
+        { x: 250, w: 82, h: 125 },
+        { x: 385, w: 90, h: 175 },
+        { x: 535, w: 70, h: 110 },
+        { x: 650, w: 100, h: 155 },
+        { x: 810, w: 65, h: 120 },
+        { x: 930, w: 80, h: 160 }
+      ];
+
+      buildings.forEach(b => {
+        let bx = b.x - offset;
+        if (bx + b.w < -20) bx += 1000;
+
+        ctx.fillStyle = '#374151';
+        ctx.fillRect(bx, groundY - b.h, b.w, b.h);
+        ctx.fillStyle = '#1f2937';
+        ctx.fillRect(bx + 4, groundY - b.h + 4, b.w - 8, b.h - 4);
+
+        ctx.fillStyle = '#facc15';
+        for (let i = 12; i < b.w - 8; i += 22) {
+          for (let j = 14; j < b.h - 12; j += 24) {
+            if ((i + j + Math.floor(frame / 20)) % 3 !== 0) {
+              ctx.fillRect(bx + i, groundY - b.h + j, 7, 7);
+            }
+          }
+        }
+      });
+    }
+
+    function drawTopMessage() {
+      if (messageTimer <= 0 || !currentMessage) return;
+
+      ctx.save();
+
+      const isBoss = messageType === 'boss';
+      const isPower = messageType === 'power';
+      const shake = isBoss ? Math.sin(frame * 0.8) * 4 : 0;
+
+      let fontSize = isBoss ? 34 : 31;
+      const maxWidth = canvas.width - 90;
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      do {
+        ctx.font = 'bold ' + fontSize + 'px Courier New';
+        var textWidth = ctx.measureText(currentMessage).width;
+        fontSize--;
+      } while (textWidth > maxWidth && fontSize > 20);
+
+      const boxHeight = 58;
+      const boxY = 12;
+      const boxX = 35;
+      const boxWidth = canvas.width - 70;
+
+      ctx.fillStyle = isPower ? '#bbf7d0' : isBoss ? '#fecaca' : '#fef08a';
+      ctx.fillRect(boxX + shake, boxY, boxWidth, boxHeight);
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(boxX + shake, boxY, boxWidth, boxHeight);
+
+      ctx.fillStyle = '#000000';
+      ctx.fillText(currentMessage, canvas.width / 2 + shake, boxY + boxHeight / 2 + 2);
+
+      ctx.restore();
+    }
+
+    function drawHUD() {
+      ctx.fillStyle = '#111827';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.font = '20px Courier New';
+      ctx.fillText('PUNTOS: ' + Math.floor(score / 10), 665, 32);
+
+      ctx.font = '15px Courier New';
+      let y = 58;
+      if (invincible > 0) {
+        ctx.fillText('📊 COMPARATIVA: INVENCIBLE', 610, y);
+        y += 20;
+      }
+      if (slowMotion > 0) {
+        ctx.fillText('🤝 CONFIANZA: TODO LENTO', 610, y);
+        y += 20;
+      }
+      if (shield > 0) {
+        ctx.fillText('🛡️ ESCUDO ACTIVO', 610, y);
+      }
+
+      if (!started) {
+        ctx.fillStyle = '#111827';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '26px Courier New';
+        ctx.fillText('PRESIONA ESPACIO PARA EMPEZAR', canvas.width / 2, 132);
+        ctx.font = '16px Courier New';
+        ctx.fillText('Pixel Riccardo vs clientes difíciles de la ciudad.', canvas.width / 2, 164);
+        ctx.fillText('Power-ups: comparativa, red hospitalaria, confianza y escudo.', canvas.width / 2, 188);
+      }
+
+      if (gameOver) drawGameOver();
+    }
+
+    function drawGameOver() {
+      const boxWidth = 430;
+      const boxHeight = 145;
+      const boxX = canvas.width / 2 - boxWidth / 2;
+      const boxY = 78;
+
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.fillRect(boxX, boxY, boxWidth, boxHeight);
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(boxX, boxY, boxWidth, boxHeight);
+
+      ctx.fillStyle = '#111827';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '36px Courier New';
+      ctx.fillText('GAME OVER', canvas.width / 2, boxY + 42);
+
+      ctx.font = '18px Courier New';
+      ctx.fillText('El cliente difícil te alcanzó.', canvas.width / 2, boxY + 82);
+      ctx.fillText('ESPACIO para jugar otra vez.', canvas.width / 2, boxY + 112);
+    }
+
+    function drawFlash() {
+      if (flash > 0) {
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawCity();
+      drawTopMessage();
+      drawGround();
+      drawPixelRiccardo();
+      obstacles.forEach(drawObstacle);
+      powerups.forEach(drawPowerup);
+      drawFlash();
+      drawHUD();
+    }
+
+    function loop() {
+      update();
+      draw();
+      animationId = requestAnimationFrame(loop);
+    }
+
+    loop();
+  </script>
+</body>
+</html>
